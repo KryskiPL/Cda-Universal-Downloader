@@ -1,5 +1,5 @@
 __author__ = "KryskiPL"
-__version__ = "2.0.6"
+__version__ = "2.0.7"
 __license__ = "GNU GPL v3.0"
 
 import os
@@ -31,7 +31,7 @@ import base64
 
 if os.name == 'nt':
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KryskiPL.CdaUniversalAdvancedDownloader.2.0.6")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KryskiPL.CdaUniversalAdvancedDownloader.2.0.7")
     except Exception:
         pass
 
@@ -368,8 +368,72 @@ def domyslne_ustawienia():
         "limit": "3",
         "opoznienie_aktywne": False,
         "opoznienie_sekundy": "1.0",
-        "katalog": str(Path.home() / "Downloads")
+        "katalog": str(Path.home() / "Downloads"),
+        "katalogi_zapisu": [str(Path.home() / "Downloads")],
+        "aktywny_katalog_idx": 0,
+        "downloads_aktywny": True
     }
+
+MAKS_FOLDEROW_ZAPISU = 10
+
+def pobierz_folder_downloads():
+    return str(Path.home() / "Downloads")
+
+def _klucz_porownania_folderu(sciezka):
+    tekst = str(sciezka or "").strip()
+    if not tekst:
+        return ""
+    try:
+        return os.path.normcase(os.path.abspath(tekst))
+    except Exception:
+        return os.path.normcase(tekst.rstrip("\\/"))
+
+def normalizuj_liste_folderow(katalogi, domyslny_katalog=None, maks=MAKS_FOLDEROW_ZAPISU):
+    downloads_kat = str(domyslny_katalog or pobierz_folder_downloads()).strip()
+    if not downloads_kat:
+        downloads_kat = pobierz_folder_downloads()
+    klucz_dl = _klucz_porownania_folderu(downloads_kat)
+    wynik = [downloads_kat]
+    zrodlo = katalogi if isinstance(katalogi, (list, tuple)) else []
+    pozostale = zrodlo
+    if zrodlo and isinstance(zrodlo[0], str) and _klucz_porownania_folderu(zrodlo[0]) == klucz_dl:
+        pozostale = zrodlo[1:]
+    # Deduplikuj tylko sloty dodatkowe (nr.2..nr.10) względem siebie, aby jawnie dodany nr.2 nie znikał po restarcie.
+    widziane_dodatkowe = set()
+    for poz in pozostale:
+        if not isinstance(poz, str):
+            continue
+        ocz = poz.strip()
+        if not ocz:
+            continue
+        klucz = _klucz_porownania_folderu(ocz)
+        if not klucz or klucz in widziane_dodatkowe:
+            continue
+        widziane_dodatkowe.add(klucz)
+        wynik.append(ocz)
+        if len(wynik) >= maks:
+            break
+    return wynik
+
+def formatuj_etykiete_folderu_zapisu(idx, sciezka, downloads_aktywny=True):
+    czysta = str(sciezka or "").strip().rstrip("\\/")
+    if idx == 0:
+        nazwa_dl = os.path.basename(czysta) or "Downloads"
+        if len(nazwa_dl) > 12:
+            nazwa_dl = nazwa_dl[:10] + "…"
+        return f"1. {nazwa_dl}" if downloads_aktywny else f"1. {nazwa_dl} (wył.)"
+    nazwa = os.path.basename(czysta) or czysta or "Folder"
+    if len(nazwa) > 16:
+        nazwa = nazwa[:14] + "…"
+    return f"{idx + 1}. {nazwa}"
+
+def parsuj_indeks_etykiety_folderu(etykieta, liczba_folderow):
+    m = re.match(r'^(\d+)\.\s*', str(etykieta or "").strip())
+    if m:
+        idx = int(m.group(1)) - 1
+        if 0 <= idx < liczba_folderow:
+            return idx
+    return 0
 
 DOZWOLONE_MODYFIKATORY_PRZECHW = (
     "Ctrl",
@@ -511,8 +575,60 @@ def wczytaj_ustawienia():
     dane["przechwytywanie_przycisk"] = btn
     dane["przechwytywanie_blokuj_klik"] = bool(dane.get("przechwytywanie_blokuj_klik", True))
 
-    if not dane.get("katalog") or not os.path.exists(dane["katalog"]):
-        dane["katalog"] = str(Path.home() / "Downloads")
+    downloads_kat = pobierz_folder_downloads()
+    wczytane_kat = dane.get("katalogi_zapisu") if isinstance(dane.get("katalogi_zapisu"), (list, tuple)) else []
+    katalog_raw = dane.get("katalog")
+    katalog_raw = katalog_raw.strip() if isinstance(katalog_raw, str) else ""
+
+    kandydaci_kat = list(wczytane_kat)
+    if katalog_raw and os.path.exists(katalog_raw):
+        klucz_raw = _klucz_porownania_folderu(katalog_raw)
+        if not kandydaci_kat:
+            if klucz_raw != _klucz_porownania_folderu(downloads_kat):
+                kandydaci_kat.append(katalog_raw)
+        elif all(_klucz_porownania_folderu(p) != klucz_raw for p in kandydaci_kat if isinstance(p, str)):
+            kandydaci_kat.append(katalog_raw)
+
+    # Slot nr.1 (index 0) jest zawsze folderem Downloads i nie można go usunąć.
+    lista_kat = normalizuj_liste_folderow(kandydaci_kat, domyslny_katalog=downloads_kat)
+
+    dl_aktywny = bool(dane.get("downloads_aktywny", True))
+    if len(lista_kat) <= 1:
+        dl_aktywny = True
+
+    try:
+        znaleziony_idx = int(dane.get("aktywny_katalog_idx", 0))
+    except Exception:
+        znaleziony_idx = 0
+
+    if katalog_raw and os.path.exists(katalog_raw) and "aktywny_katalog_idx" not in dane:
+        klucz_akt = _klucz_porownania_folderu(katalog_raw)
+        for i, sc in enumerate(lista_kat):
+            if _klucz_porownania_folderu(sc) == klucz_akt:
+                znaleziony_idx = i
+                break
+
+    znaleziony_idx = max(0, min(len(lista_kat) - 1, znaleziony_idx))
+    if znaleziony_idx == 0 and not dl_aktywny:
+        znaleziony_idx = 1 if len(lista_kat) > 1 else 0
+        if znaleziony_idx == 0:
+            dl_aktywny = True
+
+    if not os.path.exists(lista_kat[znaleziony_idx]):
+        istniejacy_idx = next(
+            (i for i, p in enumerate(lista_kat) if os.path.exists(p) and (i > 0 or dl_aktywny)),
+            None
+        )
+        if istniejacy_idx is not None:
+            znaleziony_idx = istniejacy_idx
+        else:
+            dl_aktywny = True
+            znaleziony_idx = 0
+
+    dane["katalogi_zapisu"] = lista_kat
+    dane["downloads_aktywny"] = dl_aktywny
+    dane["aktywny_katalog_idx"] = znaleziony_idx
+    dane["katalog"] = lista_kat[znaleziony_idx]
 
     return dane
 
@@ -558,6 +674,9 @@ def _odczytaj_ui_do_state():
         "opoznienie_aktywne": bool(var_opoznienie_aktywne.get()),
         "opoznienie_sekundy": var_opoznienie_sekundy.get().strip(),
         "katalog": sciezka_zapisu.get(),
+        "katalogi_zapisu": list(foldery_zapisu),
+        "aktywny_katalog_idx": int(aktywny_folder_idx),
+        "downloads_aktywny": bool(downloads_aktywny),
     }
     with lock:
         ui_state.update(nowy)
@@ -593,6 +712,9 @@ def zapisz_ustawienia(*args, natychmiast=False):
                 "opoznienie_aktywne": bool(ui_state.get("opoznienie_aktywne", False)),
                 "opoznienie_sekundy": str(ui_state.get("opoznienie_sekundy", "1.0")),
                 "katalog": ui_state.get("katalog", str(Path.home() / "Downloads")),
+                "katalogi_zapisu": list(ui_state.get("katalogi_zapisu", [ui_state.get("katalog", str(Path.home() / "Downloads"))])),
+                "aktywny_katalog_idx": int(ui_state.get("aktywny_katalog_idx", 0)),
+                "downloads_aktywny": bool(ui_state.get("downloads_aktywny", True)),
             }
         if natychmiast:
             _zapisz_dane_na_dysk(dane)
@@ -1086,11 +1208,198 @@ def obsluga_drop(event):
             pole_linkow.insert("end", tekst_do_wstawienia + ", ")
         zaplanuj_podglad_linku()
 
+def odswiez_kontrolki_folderow_zapisu():
+    global aktywny_folder_idx, downloads_aktywny
+    dl_kat = pobierz_folder_downloads()
+    if not foldery_zapisu:
+        foldery_zapisu.append(dl_kat)
+    elif _klucz_porownania_folderu(foldery_zapisu[0]) != _klucz_porownania_folderu(dl_kat):
+        # Slot nr.1 (index 0) zawsze pozostaje folderem Downloads.
+        if _klucz_porownania_folderu(dl_kat) in {_klucz_porownania_folderu(p) for p in foldery_zapisu}:
+            foldery_zapisu[:] = normalizuj_liste_folderow(foldery_zapisu, domyslny_katalog=dl_kat)
+        else:
+            foldery_zapisu.insert(0, dl_kat)
+            if len(foldery_zapisu) > MAKS_FOLDEROW_ZAPISU:
+                foldery_zapisu.pop()
+
+    if len(foldery_zapisu) <= 1 and not downloads_aktywny:
+        downloads_aktywny = True
+
+    aktywny_folder_idx = max(0, min(len(foldery_zapisu) - 1, int(aktywny_folder_idx)))
+    if aktywny_folder_idx == 0 and not downloads_aktywny:
+        aktywny_folder_idx = 1 if len(foldery_zapisu) > 1 else 0
+        if aktywny_folder_idx == 0:
+            downloads_aktywny = True
+
+    aktywna_sciezka = foldery_zapisu[aktywny_folder_idx]
+    sciezka_zapisu.set(aktywna_sciezka)
+
+    etykiety = [
+        formatuj_etykiete_folderu_zapisu(i, p, downloads_aktywny=downloads_aktywny)
+        for i, p in enumerate(foldery_zapisu)
+    ]
+    combo_foldery_zapisu.configure(values=etykiety)
+    var_wybrany_folder_etykieta.set(etykiety[aktywny_folder_idx])
+    lbl_folder_zapisu.configure(text=f"Folder zapisu ({len(foldery_zapisu)}/{MAKS_FOLDEROW_ZAPISU}):")
+
+    btn_dodaj_folder.configure(state="normal" if len(foldery_zapisu) < MAKS_FOLDEROW_ZAPISU else "disabled")
+    # Nr.1 (Downloads) nie można usunąć ani nadpisać — można go wyłącznie wyłączyć/włączyć.
+    btn_usun_folder.configure(state="normal" if (aktywny_folder_idx > 0 and len(foldery_zapisu) > 1) else "disabled")
+    btn_zmien_folder.configure(state="normal" if aktywny_folder_idx > 0 else "disabled")
+
+    if downloads_aktywny:
+        btn_toggle_downloads.configure(
+            text="Wył. nr.1",
+            fg_color=("#757575", "#424242"),
+            hover_color=("#616161", "#303030")
+        )
+    else:
+        btn_toggle_downloads.configure(
+            text="Wł. nr.1",
+            fg_color="#2e7d32",
+            hover_color="#1b5e20"
+        )
+
+def przelacz_downloads_aktywny():
+    global downloads_aktywny, aktywny_folder_idx
+    if downloads_aktywny:
+        if len(foldery_zapisu) <= 1:
+            pokaz_komunikat(
+                "Folder nr.1 (Downloads)",
+                "Nie można wyłączyć Downloads",
+                "Dodaj najpierw co najmniej jeden inny folder zapisu (nr.2–10), aby móc wyłączyć domyślny folder Downloads.",
+                typ="ostrzezenie"
+            )
+            return
+        downloads_aktywny = False
+        if aktywny_folder_idx == 0:
+            aktywny_folder_idx = 1
+    else:
+        downloads_aktywny = True
+    odswiez_kontrolki_folderow_zapisu()
+    zapisz_ustawienia()
+
+def ustaw_folder_zapisu_w_slocie(nowy_folder, docelowy_nr=2):
+    global aktywny_folder_idx, downloads_aktywny
+    raw = str(nowy_folder or "").strip()
+    if not raw or not os.path.isdir(raw):
+        return False
+    czysta = os.path.normpath(raw)
+
+    try:
+        nr = int(docelowy_nr)
+    except Exception:
+        nr = 2
+    nr = max(2, min(MAKS_FOLDEROW_ZAPISU, nr))
+    docelowy_idx = nr - 1
+
+    dl_kat = pobierz_folder_downloads()
+    if not foldery_zapisu:
+        foldery_zapisu.append(dl_kat)
+    klucz_nowy = _klucz_porownania_folderu(czysta)
+
+    # Usuń duplikat tylko z późniejszych slotów (indeks > docelowy_idx), aby nie przesunąć wybranego numeru.
+    for i in range(len(foldery_zapisu) - 1, docelowy_idx, -1):
+        if _klucz_porownania_folderu(foldery_zapisu[i]) == klucz_nowy:
+            foldery_zapisu.pop(i)
+
+    if docelowy_idx >= len(foldery_zapisu):
+        # Tworzy nowy slot (np. nr.2 gdy istnieje tylko nr.1 Downloads).
+        foldery_zapisu.append(czysta)
+        docelowy_idx = len(foldery_zapisu) - 1
+    else:
+        foldery_zapisu[docelowy_idx] = czysta
+
+    aktywny_folder_idx = docelowy_idx
+    odswiez_kontrolki_folderow_zapisu()
+    zapisz_ustawienia()
+    return True
+
+def ustaw_folder_zapisu_nr2(nowy_folder):
+    return ustaw_folder_zapisu_w_slocie(nowy_folder, 2)
+
+def zmien_aktywny_folder_z_listy(wybrana_etykieta):
+    global aktywny_folder_idx
+    nowy_idx = parsuj_indeks_etykiety_folderu(wybrana_etykieta, len(foldery_zapisu))
+    if nowy_idx == 0 and not downloads_aktywny:
+        pokaz_komunikat(
+            "Folder nr.1 (Downloads)",
+            "Folder Downloads jest wyłączony",
+            "Kliknij „Wł. nr.1”, aby ponownie włączyć domyślny folder Downloads.",
+            typ="info"
+        )
+        odswiez_kontrolki_folderow_zapisu()
+        return
+    aktywny_folder_idx = nowy_idx
+    odswiez_kontrolki_folderow_zapisu()
+    zapisz_ustawienia()
+
+def dodaj_folder_zapisu():
+    global aktywny_folder_idx, downloads_aktywny
+    if len(foldery_zapisu) >= MAKS_FOLDEROW_ZAPISU:
+        pokaz_komunikat(
+            "Limit folderów",
+            "Osiągnięto limit miejsc zapisu",
+            f"Możesz dodać maksymalnie {MAKS_FOLDEROW_ZAPISU} folderów zapisu.\nUsuń jeden z istniejących (nr.2–10), aby dodać nowy.",
+            typ="ostrzezenie"
+        )
+        return
+    folder = filedialog.askdirectory(
+        initialdir=sciezka_zapisu.get(),
+        title=f"Dodaj folder zapisu ({len(foldery_zapisu) + 1}/{MAKS_FOLDEROW_ZAPISU})"
+    )
+    if not folder:
+        return
+    folder = folder.strip()
+    klucz = _klucz_porownania_folderu(folder)
+    for i, istniejacy in enumerate(foldery_zapisu):
+        if _klucz_porownania_folderu(istniejacy) == klucz:
+            if i == 0:
+                downloads_aktywny = True
+            aktywny_folder_idx = i
+            odswiez_kontrolki_folderow_zapisu()
+            zapisz_ustawienia()
+            return
+    foldery_zapisu.append(folder)
+    aktywny_folder_idx = len(foldery_zapisu) - 1
+    odswiez_kontrolki_folderow_zapisu()
+    zapisz_ustawienia()
+
+def usun_folder_zapisu():
+    global aktywny_folder_idx, downloads_aktywny
+    # Slot nr.1 (Downloads) nie może zostać usunięty — można go tylko wyłączyć.
+    if aktywny_folder_idx <= 0 or len(foldery_zapisu) <= 1:
+        return
+    foldery_zapisu.pop(aktywny_folder_idx)
+    if aktywny_folder_idx >= len(foldery_zapisu):
+        aktywny_folder_idx = len(foldery_zapisu) - 1
+    if len(foldery_zapisu) <= 1:
+        downloads_aktywny = True
+        aktywny_folder_idx = 0
+    odswiez_kontrolki_folderow_zapisu()
+    zapisz_ustawienia()
+
 def wybierz_folder():
+    global aktywny_folder_idx, downloads_aktywny
+    # Slot nr.1 (Downloads) jest zablokowany i nie można go nadpisać.
+    if aktywny_folder_idx <= 0:
+        return
     folder = filedialog.askdirectory(initialdir=sciezka_zapisu.get(), title="Wybierz folder pobierania")
-    if folder:
-        sciezka_zapisu.set(folder)
-        zapisz_ustawienia()
+    if not folder:
+        return
+    folder = folder.strip()
+    klucz = _klucz_porownania_folderu(folder)
+    for i, istniejacy in enumerate(foldery_zapisu):
+        if i != aktywny_folder_idx and _klucz_porownania_folderu(istniejacy) == klucz:
+            if i == 0:
+                downloads_aktywny = True
+            aktywny_folder_idx = i
+            odswiez_kontrolki_folderow_zapisu()
+            zapisz_ustawienia()
+            return
+    foldery_zapisu[aktywny_folder_idx] = folder
+    odswiez_kontrolki_folderow_zapisu()
+    zapisz_ustawienia()
 
 def otworz_folder(sciezka=None):
     cel = sciezka if sciezka and os.path.exists(sciezka) else sciezka_zapisu.get()
@@ -1245,7 +1554,7 @@ def pokaz_komunikat(tytul, naglowek, tresc, typ="info"):
     okno_komunikatu.protocol("WM_DELETE_WINDOW", zamknij)
     ctk.CTkButton(okno_komunikatu, text="Rozumiem", width=120, command=zamknij).pack(pady=(0, 14))
 
-def zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci):
+def zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci, folder_pliku=None):
     ostatni = kandydaci[-1]
     wykryta_liczba_str = ostatni.group(0)
     nazwa_ostatni = nazwa_pliku[:ostatni.start()] + "%N%" + nazwa_pliku[ostatni.end():]
@@ -1259,8 +1568,18 @@ def zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci):
     czesci_wszystkie.append(nazwa_pliku[poprz:])
     nazwa_wszystkie = "".join(czesci_wszystkie)
 
+    czysty_folder = str(folder_pliku or "").strip()
+    ma_folder_do_slota = bool(czysty_folder)
+    try:
+        liczba_istniejacych = max(1, len(foldery_zapisu))
+    except Exception:
+        liczba_istniejacych = 1
+    maks_slot_dialog = min(MAKS_FOLDEROW_ZAPISU, liczba_istniejacych + 1)
+    dostepne_sloty = [f"nr.{n}" for n in range(2, maks_slot_dialog + 1)] or ["nr.2"]
+
     dlg = ctk.CTkToplevel(okno)
-    _konfiguruj_okno_modalne(dlg, "Wykryto numer odcinka", 490, 315, grab=True)
+    dlg_h = 408 if ma_folder_do_slota else 360
+    _konfiguruj_okno_modalne(dlg, "Wykryto numer odcinka", 560, dlg_h, grab=True)
 
     ctk.CTkLabel(
         dlg,
@@ -1292,18 +1611,30 @@ def zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci):
     txt.pack(fill="x", padx=16, pady=(0, 12))
 
     var_wczytaj_do_n = tk.BooleanVar(value=False)
+    var_ustaw_folder_nr2 = tk.BooleanVar(value=False)
+    var_nr_slotu = tk.StringVar(value=dostepne_sloty[0])
 
-    def wybierz(nowy_szablon):
-        if bool(var_wczytaj_do_n.get()):
-            ustaw_wartosc_licznika_z_tekstu(wykryta_liczba_str)
-        var_szablon_nazwy.set(nowy_szablon)
-        zapisz_ustawienia()
+    def pobierz_wybrany_slot():
+        tekst_slotu = str(var_nr_slotu.get() or "nr.2").replace("nr.", "").strip()
+        try:
+            return max(2, min(MAKS_FOLDEROW_ZAPISU, int(tekst_slotu)))
+        except Exception:
+            return 2
+
+    def wybierz(nowy_szablon, wymus_wczytaj=False, anulowano=False):
+        if not anulowano:
+            if wymus_wczytaj or bool(var_wczytaj_do_n.get()):
+                ustaw_wartosc_licznika_z_tekstu(wykryta_liczba_str)
+            if ma_folder_do_slota and bool(var_ustaw_folder_nr2.get()):
+                ustaw_folder_zapisu_w_slocie(czysty_folder, pobierz_wybrany_slot())
+            var_szablon_nazwy.set(nowy_szablon)
+            zapisz_ustawienia()
         zamknij_okno_modalne(dlg)
 
-    dlg.protocol("WM_DELETE_WINDOW", lambda: wybierz(nazwa_pliku))
+    dlg.protocol("WM_DELETE_WINDOW", lambda: wybierz(nazwa_pliku, anulowano=True))
 
     ramka_btn = ctk.CTkFrame(dlg, fg_color="transparent")
-    ramka_btn.pack(pady=(0, 10))
+    ramka_btn.pack(pady=(0, 8))
 
     if len(kandydaci) == 1:
         ctk.CTkButton(
@@ -1312,7 +1643,7 @@ def zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci):
             fg_color="#2e7d32",
             hover_color="#1b5e20",
             font=ctk.CTkFont(size=12, weight="bold"),
-            width=165,
+            width=175,
             command=lambda: wybierz(nazwa_ostatni)
         ).pack(side="left", padx=6)
 
@@ -1322,7 +1653,7 @@ def zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci):
             fg_color=("#757575", "#424242"),
             hover_color=("#616161", "#303030"),
             font=ctk.CTkFont(size=12, weight="bold"),
-            width=155,
+            width=165,
             command=lambda: wybierz(nazwa_pliku)
         ).pack(side="left", padx=6)
     else:
@@ -1332,7 +1663,7 @@ def zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci):
             fg_color="#2e7d32",
             hover_color="#1b5e20",
             font=ctk.CTkFont(size=11, weight="bold"),
-            width=150,
+            width=165,
             command=lambda: wybierz(nazwa_ostatni)
         ).pack(side="left", padx=4)
 
@@ -1341,7 +1672,7 @@ def zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci):
             text="Zamień wszystkie",
             fg_color=("#1565c0", "#1976d2"),
             font=ctk.CTkFont(size=11, weight="bold"),
-            width=135,
+            width=145,
             command=lambda: wybierz(nazwa_wszystkie)
         ).pack(side="left", padx=4)
 
@@ -1350,16 +1681,66 @@ def zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci):
             text="Zostaw oryginał",
             fg_color=("#757575", "#424242"),
             font=ctk.CTkFont(size=11, weight="bold"),
-            width=125,
+            width=135,
             command=lambda: wybierz(nazwa_pliku)
         ).pack(side="left", padx=4)
+
+    ramka_btn_combo = ctk.CTkFrame(dlg, fg_color="transparent")
+    ramka_btn_combo.pack(pady=(0, 10))
+
+    tekst_combo = (
+        f"Zamień na %N% i wczytaj liczbę ({wykryta_liczba_str})"
+        if len(kandydaci) == 1
+        else f'Zamień "{wykryta_liczba_str}" na %N% i wczytaj liczbę'
+    )
+    ctk.CTkButton(
+        ramka_btn_combo,
+        text=tekst_combo,
+        fg_color=("#1565c0", "#1976d2"),
+        hover_color=("#0d47a1", "#1565c0"),
+        font=ctk.CTkFont(size=12, weight="bold"),
+        height=32,
+        width=360,
+        command=lambda: wybierz(nazwa_ostatni, wymus_wczytaj=True)
+    ).pack()
 
     ctk.CTkCheckBox(
         dlg,
         text=f"Wczytaj liczbę ({wykryta_liczba_str}) do zmiennej %N%",
         variable=var_wczytaj_do_n,
         font=ctk.CTkFont(size=12, weight="bold")
-    ).pack(pady=(0, 14))
+    ).pack(pady=(0, 8 if ma_folder_do_slota else 14))
+
+    if ma_folder_do_slota:
+        ramka_folder_slot = ctk.CTkFrame(dlg, fg_color="transparent")
+        ramka_folder_slot.pack(pady=(0, 14))
+
+        chk_folder_slot = ctk.CTkCheckBox(
+            ramka_folder_slot,
+            text="",
+            variable=var_ustaw_folder_nr2,
+            font=ctk.CTkFont(size=12, weight="bold")
+        )
+        chk_folder_slot.pack(side="left", padx=(0, 8))
+
+        def aktualizuj_tekst_folder_slot(_val=None):
+            nr = pobierz_wybrany_slot()
+            if nr <= liczba_istniejacych:
+                chk_folder_slot.configure(text="Zamień folder zapisu:")
+            else:
+                chk_folder_slot.configure(text="Dodaj folder pliku jako:")
+
+        combo_slot_folderu = ctk.CTkOptionMenu(
+            ramka_folder_slot,
+            variable=var_nr_slotu,
+            values=dostepne_sloty,
+            width=82,
+            height=26,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=aktualizuj_tekst_folder_slot
+        )
+        combo_slot_folderu.pack(side="left")
+        aktualizuj_tekst_folder_slot()
 
 def wybierz_plik_do_nazwy():
     wybrany = filedialog.askopenfilename(
@@ -1370,6 +1751,7 @@ def wybierz_plik_do_nazwy():
     if not wybrany:
         return
 
+    folder_pliku = os.path.dirname(wybrany)
     nazwa_pliku = os.path.splitext(os.path.basename(wybrany))[0].strip()
     if not nazwa_pliku:
         nazwa_pliku = os.path.basename(wybrany).strip()
@@ -1397,7 +1779,7 @@ def wybierz_plik_do_nazwy():
         zapisz_ustawienia()
         return
 
-    zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci)
+    zapytaj_o_zamiane_numeru_na_n(nazwa_pliku, kandydaci, folder_pliku=folder_pliku)
 
 def formatuj_czas_trwania(sekundy):
     if not sekundy:
@@ -6635,17 +7017,87 @@ entry_licznik.bind("<Return>", lambda e: okno.focus())
 btn_reset_licznik = ctk.CTkButton(ramka_nazwy, text="Resetuj", width=65, height=28, fg_color=("#757575", "#424242"), command=resetuj_licznik)
 btn_reset_licznik.pack(side="left")
 
-# Sekcja Folder zapisu
+# Sekcja Folder zapisu (nr.1 = Downloads bez możliwości usunięcia, tylko włącz/wyłącz; łącznie 1 do max 10)
+foldery_zapisu = normalizuj_liste_folderow(
+    zapisane_ustawienia.get("katalogi_zapisu"),
+    domyslny_katalog=pobierz_folder_downloads()
+)
+downloads_aktywny = bool(zapisane_ustawienia.get("downloads_aktywny", True))
+if len(foldery_zapisu) <= 1:
+    downloads_aktywny = True
+aktywny_folder_idx = max(0, min(len(foldery_zapisu) - 1, int(zapisane_ustawienia.get("aktywny_katalog_idx", 0))))
+if aktywny_folder_idx == 0 and not downloads_aktywny:
+    aktywny_folder_idx = 1 if len(foldery_zapisu) > 1 else 0
+
 ramka_sciezki = ctk.CTkFrame(karta_opcje, fg_color="transparent")
 ramka_sciezki.pack(fill="x", padx=14, pady=(2, 8))
 
-ctk.CTkLabel(ramka_sciezki, text="Folder zapisu:", font=ctk.CTkFont(size=12, weight="bold")).pack(side="left")
-sciezka_zapisu = tk.StringVar(value=zapisane_ustawienia["katalog"])
-pole_sciezki = ctk.CTkEntry(ramka_sciezki, textvariable=sciezka_zapisu, state="readonly", height=28)
-pole_sciezki.pack(side="left", fill="x", expand=True, padx=(8, 8))
+lbl_folder_zapisu = ctk.CTkLabel(
+    ramka_sciezki,
+    text=f"Folder zapisu ({len(foldery_zapisu)}/{MAKS_FOLDEROW_ZAPISU}):",
+    font=ctk.CTkFont(size=12, weight="bold")
+)
+lbl_folder_zapisu.pack(side="left")
 
-ctk.CTkButton(ramka_sciezki, text="Zmień", width=70, height=28, command=wybierz_folder).pack(side="left", padx=(0, 6))
-ctk.CTkButton(ramka_sciezki, text="Otwórz", width=70, height=28, fg_color=("#757575", "#424242"), command=otworz_folder).pack(side="left")
+_poczatkowe_etykiety = [
+    formatuj_etykiete_folderu_zapisu(i, p, downloads_aktywny=downloads_aktywny)
+    for i, p in enumerate(foldery_zapisu)
+]
+var_wybrany_folder_etykieta = tk.StringVar(value=_poczatkowe_etykiety[aktywny_folder_idx])
+combo_foldery_zapisu = ctk.CTkOptionMenu(
+    ramka_sciezki,
+    variable=var_wybrany_folder_etykieta,
+    values=_poczatkowe_etykiety,
+    width=148,
+    height=28,
+    font=ctk.CTkFont(size=11, weight="bold"),
+    command=zmien_aktywny_folder_z_listy
+)
+combo_foldery_zapisu.pack(side="left", padx=(6, 6))
+
+sciezka_zapisu = tk.StringVar(value=foldery_zapisu[aktywny_folder_idx])
+pole_sciezki = ctk.CTkEntry(ramka_sciezki, textvariable=sciezka_zapisu, state="readonly", height=28)
+pole_sciezki.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+btn_toggle_downloads = ctk.CTkButton(
+    ramka_sciezki,
+    text="Wył. nr.1",
+    width=62,
+    height=28,
+    fg_color=("#757575", "#424242"),
+    hover_color=("#616161", "#303030"),
+    font=ctk.CTkFont(size=11, weight="bold"),
+    command=przelacz_downloads_aktywny
+)
+btn_toggle_downloads.pack(side="left", padx=(0, 4))
+
+btn_dodaj_folder = ctk.CTkButton(
+    ramka_sciezki,
+    text="+ Dodaj",
+    width=62,
+    height=28,
+    fg_color="#2e7d32",
+    hover_color="#1b5e20",
+    font=ctk.CTkFont(size=11, weight="bold"),
+    command=dodaj_folder_zapisu
+)
+btn_dodaj_folder.pack(side="left", padx=(0, 4))
+
+btn_usun_folder = ctk.CTkButton(
+    ramka_sciezki,
+    text="−",
+    width=28,
+    height=28,
+    fg_color=("#c62828", "#b71c1c"),
+    hover_color=("#8e0000", "#7f0000"),
+    font=ctk.CTkFont(size=14, weight="bold"),
+    command=usun_folder_zapisu
+)
+btn_usun_folder.pack(side="left", padx=(0, 4))
+
+btn_zmien_folder = ctk.CTkButton(ramka_sciezki, text="Zmień", width=58, height=28, command=wybierz_folder)
+btn_zmien_folder.pack(side="left", padx=(0, 4))
+ctk.CTkButton(ramka_sciezki, text="Otwórz", width=58, height=28, fg_color=("#757575", "#424242"), command=otworz_folder).pack(side="left")
 
 przycisk_pobierz = ctk.CTkButton(
     karta_opcje,
@@ -6702,6 +7154,7 @@ lista_kolejki_scroll = ctk.CTkScrollableFrame(karta_kolejka, corner_radius=8)
 lista_kolejki_scroll.pack(fill="both", expand=True, padx=12, pady=(4, 10))
 
 wyczysc_stare_katalogi_temp()
+odswiez_kontrolki_folderow_zapisu()
 aktualizuj_wyglad_sekcji_nazwy()
 aktualizuj_wyglad_opcji_wideo()
 aktualizuj_wyglad_opoznienia()
